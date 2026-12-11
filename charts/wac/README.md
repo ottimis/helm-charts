@@ -77,12 +77,27 @@ Se il deploy è già bloccato: aggiungere la voce a `skipOnePasswordSecrets` e r
 
 ### Timeout di Helm
 
-Helm aspetta il Job hook fino a `--timeout`, **default 5 minuti**, e og-ci lancia `helm upgrade --install` senza `--timeout`. Con una migrazione più lunga (verificato con timeout ridotto):
+Helm aspetta il Job hook fino a `--timeout`, **default 5 minuti**. Se il timeout scade prima della fine della migrazione (verificato con timeout ridotto):
 - `helm upgrade` fallisce con `timed out waiting for the condition`, il Deployment resta sulla versione vecchia;
 - **il Job continua** e può completare: schema nuovo, codice vecchio (vedi la regola sopra);
 - **non rilanciare il deploy finché il Job è in corso**: `before-hook-creation` cancella il Job vecchio e il suo pod viene terminato **a metà migrazione** (verificato). Controllare prima con `kubectl -n <ns> get job <release>-migration`.
 
-Finché og-ci non passa un `--timeout`, le migrazioni attese oltre i 4-5 minuti vanno lanciate a mano prima del deploy. `activeDeadlineSeconds` (900) è il tetto del Job, non del deploy.
+Con og-ci il timeout si imposta con `helmTimeout` nel `.config/config.yml` della release, passato a `helm upgrade --timeout`:
+
+```yaml
+# .config/config.yml
+name: ogpay-broker
+namespace: ogpay
+chartVersion: ~2.1.0
+helmTimeout: 20m     # > migrations.activeDeadlineSeconds (900s) + pull dell'immagine
+```
+
+- Regola: `helmTimeout` **maggiore di** `migrations.activeDeadlineSeconds` più il tempo di pull dell'immagine. Così è il Job a fallire per `DeadlineExceeded` (Job terminato, deploy fallito), mai Helm ad abbandonare un Job ancora vivo.
+- Formato: intero positivo + `s`, `m` o `h` (`900s`, `20m`, `1h`; niente `1h30m`). Un valore non valido ferma la CI in `checkRequirements`.
+- Senza `helmTimeout` og-ci non passa `--timeout` e resta il default di 5 minuti.
+- Con `additional-releases` ogni directory ha il suo `helmTimeout`, **non** eredita quello della principale: va impostato in ogni release con `migrations.enabled`.
+
+`activeDeadlineSeconds` è il tetto del Job, `helmTimeout` quello del deploy.
 
 ### Limiti noti
 

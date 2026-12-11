@@ -14,7 +14,7 @@ charts/
 
 ## Chart: WAC (Web Application Component)
 
-**Versione:** 2.1.0
+**Versione:** 2.1.1
 **App Version:** 1.1.1
 **Maintainer:** MM <mm@ottimis.com>
 
@@ -246,6 +246,7 @@ cronjobs:
 - Il Job usa gli stessi helper di CronJob e scheduler (`_helpers.tpl`); con `migrations.enabled` web e scheduler ricevono `PHINX_MIGRATE=false` (`wac.phinxMigrateOff`), salvo `PHINX_MIGRATE` esplicito in `deployment.env`.
 - Mai `pre-install` con `onePasswordSecrets` (il chart fa `fail`): le OnePasswordItem nascono dopo gli hook pre-install. Per lo stesso motivo una nuova voce in `onePasswordSecrets` va prima messa in `migrations.skipOnePasswordSecrets`, altrimenti l'upgrade resta bloccato.
 - Se il Job fallisce o va in timeout il Deployment non cambia, ma lo schema può essere già nuovo: ogni migrazione deve restare compatibile con il codice precedente.
+- Con og-ci, `helmTimeout` in `.config/config.yml` deve superare `migrations.activeDeadlineSeconds` + pull dell'immagine (default Helm 5m < 900s del Job).
 
 #### SFTP
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.1.1] - 2026-12-11
+
+### Changed
+- README § Migrazioni DB, "Timeout di Helm": documentato `helmTimeout` di og-ci in `.config/config.yml` (passato a `helm upgrade --timeout`), con la regola `helmTimeout` > `migrations.activeDeadlineSeconds` + pull dell'immagine e il comportamento con `additional-releases` (nessuna ereditarietà). Commento di `migrations.activeDeadlineSeconds` in `values.yaml` allineato. Solo documentazione: template e values invariati rispetto alla 2.1.0.
+
 ## [2.1.0] - 2026-12-11
 
 ### Added

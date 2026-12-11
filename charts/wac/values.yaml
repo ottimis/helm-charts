@@ -181,8 +181,9 @@ migrations:
   # (a pre-install Job would wait for Secrets that are not there yet).
   # Allowed: pre-upgrade, post-install, pre-install (not with onePasswordSecrets).
   hooks: "pre-upgrade,post-install"
-  # Kills the Job after 15 minutes. og-ci's helm upgrade waits only 5 minutes
-  # (Helm default --timeout): see README.
+  # Kills the Job after 15 minutes. Helm waits for it only up to --timeout
+  # (default 5m): with og-ci set `helmTimeout` in .config/config.yml above this
+  # value plus image pull time (e.g. 20m). See README.
   activeDeadlineSeconds: 900
   backoffLimit: 0          # Never retry on its own a migration that failed halfway
   resources:
