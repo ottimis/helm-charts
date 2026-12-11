@@ -245,3 +245,52 @@ CRON_TZ={{ . }}
 {{- end }}
 {{- end }}
 {{ end -}}
+
+{{/*
+Env list item that turns off the Phinx run in the image's start.sh when the
+migration Job is enabled, so migrations do not run twice. Renders nothing if
+migrations are disabled or deployment.env sets PHINX_MIGRATE explicitly
+(the explicit value wins). Used by the web Deployment and the scheduler.
+*/}}
+{{- define "wac.phinxMigrateOff" -}}
+{{- $m := .Values.migrations | default dict -}}
+{{- if and $m.enabled (not (hasKey (.Values.deployment.env | default dict) "PHINX_MIGRATE")) -}}
+- name: PHINX_MIGRATE
+  value: "false"
+{{- end -}}
+{{- end -}}
+
+{{/*
+Validates .Values.migrations; renders nothing, fails on invalid input.
+*/}}
+{{- define "wac.validateMigrations" -}}
+{{- $m := .Values.migrations -}}
+{{- $hooks := list -}}
+{{- range $h := splitList "," (toString $m.hooks) -}}
+{{- if trim $h -}}{{- $hooks = append $hooks (trim $h) -}}{{- end -}}
+{{- end -}}
+{{- if not $hooks -}}
+{{- fail "migrations.hooks: at least one hook is required (default: \"pre-upgrade,post-install\")" -}}
+{{- end -}}
+{{- range $h := $hooks -}}
+{{- if not (has $h (list "pre-upgrade" "post-install" "pre-install")) -}}
+{{- fail (printf "migrations.hooks: %q is not supported; use pre-upgrade, post-install or pre-install (the Job must run before the Deployment changes, so post-upgrade is not allowed)" $h) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (has "pre-install" $hooks) (has "post-install" $hooks) -}}
+{{- fail "migrations.hooks: pre-install and post-install together would run the migration twice on the first install; pick one" -}}
+{{- end -}}
+{{- if and (has "pre-install" $hooks) .Values.onePasswordSecrets -}}
+{{- fail "migrations.hooks: pre-install cannot be used with onePasswordSecrets: the OnePasswordItems (and their Secrets) are created after pre-install hooks, so the Job would wait for them until it times out. Use post-install" -}}
+{{- end -}}
+{{- if not $m.command -}}
+{{- fail "migrations.command is required" -}}
+{{- end -}}
+{{- range $s := ($m.skipOnePasswordSecrets | default list) -}}
+{{- $found := false -}}
+{{- range $.Values.onePasswordSecrets -}}{{- if eq .name $s -}}{{- $found = true -}}{{- end -}}{{- end -}}
+{{- if not $found -}}
+{{- fail (printf "migrations.skipOnePasswordSecrets: %q is not in onePasswordSecrets" $s) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

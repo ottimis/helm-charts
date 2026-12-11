@@ -2,6 +2,94 @@
 
 Chart Helm generico di Ottimis per applicazioni web (PHP, Node.js, NestJS, ...). Riferimento completo dei valori: [`values.yaml`](values.yaml) e [`values.schema.json`](values.schema.json); storico: [`CHANGELOG.md`](CHANGELOG.md).
 
+## Migrazioni DB: `migrations`
+
+L'immagine PHP base lancia `vendor/bin/phinx migrate` in `start.sh` a ogni avvio di pod, quindi **su ogni replica insieme**. Phinx non ha lock e le DDL MariaDB/MySQL non sono transazionali: due pod concorrenti, o un pod ucciso a metà, lasciano lo schema a metà. `migrations.enabled: true` sposta la migrazione in un **Job unico, eseguito come hook Helm** prima che il Deployment cambi.
+
+```yaml
+migrations:
+  enabled: true
+  command: ["vendor/bin/phinx", "migrate", "-e", "production"]   # default
+  workingDir: /var/www/html
+  hooks: "pre-upgrade,post-install"   # default, vedi "Primo install"
+  activeDeadlineSeconds: 900          # il Job viene ucciso dopo 15 minuti
+  backoffLimit: 0                     # mai ritentare da solo una migrazione fallita a metà
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { memory: 256Mi }
+  env: {}                             # solo per il Job, vince su deployment.env
+  volumes: []                         # nomi da `volumes`, come cronjobs[].volumes
+  skipOnePasswordSecrets: []          # vedi "Nuova voce in onePasswordSecrets"
+```
+
+Cosa genera il chart:
+- Job `<release>-migration` con `helm.sh/hook` da `migrations.hooks`, `helm.sh/hook-delete-policy: before-hook-creation` e `restartPolicy: Never`. Stessa immagine della release; env (`deployment.env` + `migrations.env`), envFrom, secret 1Password, securityContext, serviceAccount, imagePullSecrets, tolerations e nodeSelector dagli stessi helper dei CronJob.
+- Label `app.kubernetes.io/name: <release>-migration`: né il Service né il Deployment web selezionano il pod.
+- `PHINX_MIGRATE=false` sul container web e sullo scheduler, così `start.sh` non migra una seconda volta. Un `PHINX_MIGRATE` esplicito in `deployment.env` vince (stringa: `"true"`/`"false"`).
+- Nessun TTL: il Job, riuscito o fallito, resta con pod e log fino al deploy successivo, che lo cancella e lo ricrea.
+
+### Cosa succede se la migrazione fallisce
+
+Verificato su k3s 1.31 con Helm 3.17:
+- `helm upgrade` fallisce con `pre-upgrade hooks failed: job <release>-migration failed: BackoffLimitExceeded`, la revisione è `failed`.
+- **Il Deployment non viene toccato** (stessa `generation`, stesso pod): i pod vecchi continuano a servire. Lo stesso vale per tutte le altre risorse della release (CronJob, scheduler, OnePasswordItem).
+- Il Job fallito resta visibile: `kubectl -n <ns> logs job/<release>-migration`.
+- Il deploy successivo cancella il Job vecchio, ne crea uno nuovo e, se riesce, completa il rollout.
+
+Con `backoffLimit: 0` una migrazione fallita **non viene ritentata**: prima del deploy successivo va guardato lo stato dello schema (`vendor/bin/phinx status`), perché una DDL fallita a metà può aver lasciato modifiche parziali.
+
+### Regola: ogni migrazione resta compatibile con il codice precedente
+
+Il Job toglie la concorrenza, non il rollout. Dopo la migrazione il Deployment fa `RollingUpdate`: per qualche minuto i **pod vecchi servono sullo schema nuovo**, e restano lì indefinitamente se il deploy fallisce dopo la migrazione (timeout, immagine che non parte). Quindi ogni migrazione deve funzionare anche con il codice della release precedente (expand/contract):
+- aggiungere colonne nullable o con default; mai rinominarle o cambiarne il tipo in un colpo solo;
+- togliere una colonna o una tabella solo nel deploy successivo a quello che ha smesso di usarla;
+- `NOT NULL` su una colonna nuova solo dopo che il codice la scrive sempre.
+
+`helm rollback` non esegue migrazioni (nessun hook `pre-rollback`): torna al codice vecchio e lascia lo schema nuovo, un altro motivo per la regola sopra.
+
+### Primo install
+
+Gli hook `pre-install` partono prima di qualunque risorsa del chart, OnePasswordItem comprese: il Job aspetterebbe un Secret che l'operator non può ancora creare, fino a `activeDeadlineSeconds`. Per questo il default è `pre-upgrade,post-install`:
+- **primo install** (anche `helm upgrade --install` di una release nuova, come fa og-ci): Helm crea tutte le risorse, poi lancia il Job `post-install` e lo aspetta. Se il Secret 1Password non è ancora sincronizzato il pod del Job resta in `CreateContainerConfigError` e parte appena il Secret compare (verificato).
+- **upgrade**: il Job `pre-upgrade` gira prima che il Deployment cambi.
+
+Conseguenza del `post-install`: al primo install i pod web partono con `PHINX_MIGRATE=false` **prima** della migrazione e, finché il Job non finisce, girano su un DB senza schema. Su una release nuova di solito non c'è ancora traffico; se il Job fallisce `helm` fallisce e il deploy va rifatto dopo la correzione.
+
+Alternative scartate: `pre-install` (ammesso solo senza `onePasswordSecrets`: il chart fa `fail` se ci sono); solo `pre-upgrade` (al primo install nessuno migrerebbe, perché il web ha `PHINX_MIGRATE=false`); `migrations.enabled` spento al primo deploy e acceso dal secondo (due deploy da ricordare, e il primo migra da tutte le repliche insieme).
+
+### Nuova voce in `onePasswordSecrets`
+
+Stesso problema in upgrade: la OnePasswordItem nuova viene creata **dopo** l'hook `pre-upgrade`, quindi il Job resta in `CreateContainerConfigError` (`secret "<nome>" not found`), Helm va in timeout e l'upgrade fallisce **senza creare la OnePasswordItem**. Ogni deploy successivo fallisce allo stesso modo (verificato).
+
+Procedura:
+1. Aggiungere la voce **e** metterla in `migrations.skipOnePasswordSecrets`: il Job non la monta, l'upgrade crea la OnePasswordItem.
+   ```yaml
+   onePasswordSecrets:
+     - { name: app-secrets, item: app }
+     - { name: stripe-secrets, item: stripe }     # nuova
+   migrations:
+     enabled: true
+     skipOnePasswordSecrets: [stripe-secrets]
+   ```
+2. Se la migrazione non ha bisogno di quelle variabili, si può lasciare così. Altrimenti toglierla da `skipOnePasswordSecrets` nel deploy successivo.
+
+Se il deploy è già bloccato: aggiungere la voce a `skipOnePasswordSecrets` e rifare il deploy.
+
+### Timeout di Helm
+
+Helm aspetta il Job hook fino a `--timeout`, **default 5 minuti**, e og-ci lancia `helm upgrade --install` senza `--timeout`. Con una migrazione più lunga (verificato con timeout ridotto):
+- `helm upgrade` fallisce con `timed out waiting for the condition`, il Deployment resta sulla versione vecchia;
+- **il Job continua** e può completare: schema nuovo, codice vecchio (vedi la regola sopra);
+- **non rilanciare il deploy finché il Job è in corso**: `before-hook-creation` cancella il Job vecchio e il suo pod viene terminato **a metà migrazione** (verificato). Controllare prima con `kubectl -n <ns> get job <release>-migration`.
+
+Finché og-ci non passa un `--timeout`, le migrazioni attese oltre i 4-5 minuti vanno lanciate a mano prima del deploy. `activeDeadlineSeconds` (900) è il tetto del Job, non del deploy.
+
+### Limiti noti
+
+- **Staging con og-ci**: sul branch `staging` og-ci fa solo build e push di `:latest`, senza `helm upgrade`: l'hook non gira. Se la release di staging ha `migrations.enabled: true`, i pod che ripartono sull'immagine nuova non migrano (`PHINX_MIGRATE=false`) e nessun hook lo fa al posto loro. Su staging serve una migrazione manuale (`kubectl exec deploy/<release> -- vendor/bin/phinx migrate -e <env>`), oppure lasciare `migrations.enabled: false` nei values di staging.
+- **Volumi RWO**: un PVC `ReadWriteOnce` montato dal web non è montabile dal Job su un altro nodo. Phinx di norma non ne ha bisogno: lasciare `migrations.volumes` vuoto.
+- **Immagini senza `vendor/bin/phinx`** (Node, Python): impostare `migrations.command` sul comando di migrazione del progetto; `PHINX_MIGRATE=false` sul web è innocuo.
+
 ## Job schedulati: `cronjobs[]`
 
 Ogni entry di `cronjobs[]` gira in uno di due modi, scelti con `runIn`.

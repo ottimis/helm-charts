@@ -1,0 +1,111 @@
+{{- /*
+Migration Job: runs `migrations.command` ONCE per helm install/upgrade, as a
+Helm hook, before the Deployment changes (pre-upgrade) or right after the first
+install (post-install, see README "Migrazioni DB"). If it fails, Helm marks the
+release failed and does not touch the other resources: the old pods keep serving.
+Env, envFrom, 1Password secrets, securityContext, serviceAccount,
+imagePullSecrets, tolerations and nodeSelector come from the same helpers as
+the CronJobs.
+*/}}
+{{- $m := .Values.migrations | default dict }}
+{{- if $m.enabled }}
+{{- include "wac.validateMigrations" . }}
+{{- $name := printf "%s-migration" (include "wac.name" .) | trunc 63 | trimSuffix "-" }}
+{{- /* Helpers read only .Values/.Release/.Chart: hand them a copy of the values
+     without the 1Password secrets listed in skipOnePasswordSecrets. */}}
+{{- $skip := $m.skipOnePasswordSecrets | default list }}
+{{- $opSecrets := list }}
+{{- range .Values.onePasswordSecrets }}
+{{- if not (has .name $skip) }}{{- $opSecrets = append $opSecrets . }}{{- end }}
+{{- end }}
+{{- $vals := set (deepCopy .Values) "onePasswordSecrets" $opSecrets }}
+{{- $ctx := dict "Values" $vals "Release" .Release "Chart" .Chart }}
+{{- $volumes := $m.volumes | default list }}
+{{- $hooks := list }}
+{{- range splitList "," (toString $m.hooks) }}{{- if trim . }}{{- $hooks = append $hooks (trim .) }}{{- end }}{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: migration
+    app.kubernetes.io/part-of: {{ include "wac.name" . }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    helm.sh/hook: {{ join "," $hooks | quote }}
+    helm.sh/hook-weight: "0"
+    # Only deleted when the next hook is created: a failed Job stays visible
+    # with its pod and logs until the next deploy.
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  {{- if not (or (kindIs "invalid" $m.backoffLimit) (eq (toString $m.backoffLimit) "")) }}
+  # 0 = never retry on its own a migration that failed halfway.
+  backoffLimit: {{ $m.backoffLimit }}
+  {{- end }}
+  {{- if $m.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ $m.activeDeadlineSeconds }}
+  {{- end }}
+  template:
+    metadata:
+      # The `name` label differs from the web Deployment (`<name>-migration` vs
+      # `<name>`), so neither the web Deployment nor the Service select this pod.
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: migration
+        app.kubernetes.io/part-of: {{ include "wac.name" . }}
+    spec:
+      securityContext:
+        {{- include "wac.podSecurityContext" . | nindent 8 }}
+      {{- with include "wac.podIdentity" . | trim }}{{ . | nindent 6 }}{{- end }}
+      restartPolicy: Never
+      containers:
+        - name: migration
+          image: "{{ .Values.image.repository }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with $m.workingDir }}
+          workingDir: {{ . | quote }}
+          {{- end }}
+          command:
+            {{- toYaml $m.command | nindent 12 }}
+          {{- with $m.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $m.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "wac.containerSecurityContext" . | nindent 12 }}
+          {{- if or .Values.deployment.env $m.env }}
+          env:
+            {{- range $key, $value := .Values.deployment.env }}
+            {{- if not (hasKey ($m.env | default dict) $key) }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- range $key, $value := $m.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+            {{- end }}
+          {{- end }}
+          {{- with include "wac.envFrom" $ctx | trim }}
+          envFrom:
+            {{- . | nindent 12 }}
+          {{- end }}
+          {{- with include "wac.selectedVolumeMounts" (dict "root" $ctx "names" $volumes) | trim }}
+          volumeMounts:
+            {{- . | nindent 12 }}
+          {{- end }}
+      {{- with include "wac.selectedVolumes" (dict "root" $ctx "names" $volumes) | trim }}
+      volumes:
+        {{- . | nindent 8 }}
+      {{- end }}
+      {{- with include "wac.jobScheduling" . | trim }}{{ . | nindent 6 }}{{- end }}
+{{- end }}

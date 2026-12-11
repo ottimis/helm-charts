@@ -14,7 +14,7 @@ charts/
 
 ## Chart: WAC (Web Application Component)
 
-**Versione:** 2.0.1
+**Versione:** 2.1.0
 **App Version:** 1.1.1
 **Maintainer:** MM <mm@ottimis.com>
 
@@ -67,6 +67,7 @@ Chart Helm generico per il deployment di applicazioni web (PHP, Node.js, NestJS,
 | ConfigMap (SFTP) | `templates/sftp-configmap.yaml` | `sftp.enabled: true` |
 | Service (SFTP) | `templates/sftp-service.yaml` | `sftp.enabled: true` |
 | OnePasswordItem | `templates/onepassword.yaml` | Per ogni entry in `onePasswordSecrets[]` |
+| Job `-migration` (hook Helm) | `templates/migration-job.yaml` | `migrations.enabled: true` |
 
 ### Configurazione Principale
 
@@ -237,6 +238,15 @@ cronjobs:
 - Fuso orario: CronJob senza `timeZone` = UTC; supercronic = TZ del container (Europe/Rome nell'immagine base). Spostare un job a orario fisso nello scheduler lo sposta di 1-2 ore.
 - Prerequisito: `supercronic` nel PATH dell'immagine: l'immagine PHP base lo include da `public.ecr.aws/ottimis/php:8.5.11-alpine` (tutte le varianti); con tag precedenti il pod scheduler va in `CrashLoopBackOff`. Immagini Node/Python lo aggiungono nel loro Dockerfile (vedi README).
 
+#### Migrazioni DB
+
+`migrations.enabled: true` (default `false`) crea il Job `<release>-migration` (default `vendor/bin/phinx migrate -e production`), hook Helm `pre-upgrade,post-install`, `backoffLimit: 0`, `before-hook-creation`. Guida, limiti e comportamento verificato: [`charts/wac/README.md`](charts/wac/README.md) § Migrazioni DB.
+
+**Invarianti:**
+- Il Job usa gli stessi helper di CronJob e scheduler (`_helpers.tpl`); con `migrations.enabled` web e scheduler ricevono `PHINX_MIGRATE=false` (`wac.phinxMigrateOff`), salvo `PHINX_MIGRATE` esplicito in `deployment.env`.
+- Mai `pre-install` con `onePasswordSecrets` (il chart fa `fail`): le OnePasswordItem nascono dopo gli hook pre-install. Per lo stesso motivo una nuova voce in `onePasswordSecrets` va prima messa in `migrations.skipOnePasswordSecrets`, altrimenti l'upgrade resta bloccato.
+- Se il Job fallisce o va in timeout il Deployment non cambia, ma lo schema può essere già nuovo: ogni migrazione deve restare compatibile con il codice precedente.
+
 #### SFTP
 
 Container sidecar per accesso SFTP ai volumi:
@@ -257,6 +267,7 @@ sftp:
 
 1. **Multi-Port Service**: Supporto per servizi con porte multiple (HTTP + WebSocket, gRPC, etc.)
 2. **CronJob**: Job schedulati con ereditarietà configurazione dal deployment
+2. **Migrazioni DB**: Job unico come hook Helm prima del rollout (`migrations`)
 3. **Security Context**: Esecuzione non-root configurabile, security context per pod e container
 4. **Node Affinity/Tolerations**: Scheduling avanzato tramite `deployment.nodeAffinity`
 5. **Pod Anti-Affinity**: Distribuzione automatica su nodi diversi per HA

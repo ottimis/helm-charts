@@ -101,12 +101,14 @@ spec:
           {{- end }}
           securityContext:
             {{- include "wac.containerSecurityContext" . | nindent 12 }}
-          {{- with .Values.deployment.env }}
+          {{- $phinxOff := include "wac.phinxMigrateOff" . }}
+          {{- if or .Values.deployment.env $phinxOff }}
           env:
-            {{- range $key, $value := . }}
+            {{- range $key, $value := .Values.deployment.env }}
             - name: {{ $key }}
               value: {{ $value | quote }}
             {{- end }}
+            {{- with $phinxOff }}{{ . | nindent 12 }}{{- end }}
           {{- end }}
           envFrom:
             {{- with include "wac.envFrom" . | trim }}{{ . | nindent 12 }}{{- end }}

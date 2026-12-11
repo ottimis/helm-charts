@@ -163,6 +163,37 @@ cronjobs: []
 #    # env: { BATCH_SIZE: "100" }     # Prepended to the command for this job only
 #    # volumes: ["data"]              # Mounted in the scheduler pod
 
+# DB migration Job (Helm hook), run ONCE per deploy before the Deployment changes.
+# Replaces the `phinx migrate` that the PHP base image runs in start.sh on every
+# pod start (all replicas at once, no lock). When enabled, the chart sets
+# PHINX_MIGRATE=false on the web Deployment and the scheduler (an explicit
+# deployment.env.PHINX_MIGRATE wins). If the Job fails, `helm upgrade` fails and
+# the Deployment is not touched. Read README.md "Migrazioni DB" before enabling.
+migrations:
+  enabled: false
+  # Same image as the release; env = deployment.env + migrations.env, envFrom and
+  # 1Password secrets as the CronJobs.
+  command: ["vendor/bin/phinx", "migrate", "-e", "production"]
+  args: []
+  workingDir: /var/www/html
+  # Comma-separated Helm hooks. pre-upgrade: before the Deployment changes on every
+  # upgrade. post-install: first install only, after the OnePasswordItems exist
+  # (a pre-install Job would wait for Secrets that are not there yet).
+  # Allowed: pre-upgrade, post-install, pre-install (not with onePasswordSecrets).
+  hooks: "pre-upgrade,post-install"
+  # Kills the Job after 15 minutes. og-ci's helm upgrade waits only 5 minutes
+  # (Helm default --timeout): see README.
+  activeDeadlineSeconds: 900
+  backoffLimit: 0          # Never retry on its own a migration that failed halfway
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 256Mi }
+  env: {}                  # Additional env vars for the Job only (win over deployment.env)
+  volumes: []              # Names from `volumes` to mount (as cronjobs[].volumes)
+  # onePasswordSecrets entries NOT mounted in the Job. Needed when adding a new
+  # entry: its Secret does not exist yet when the pre-upgrade hook runs (README).
+  skipOnePasswordSecrets: []
+
 volumes: []
 #  - name: ""
 #    mountPaths:

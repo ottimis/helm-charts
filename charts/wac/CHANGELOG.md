@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.1.0] - 2026-12-11
+
+### Added
+- **Job di migrazione** (`templates/migration-job.yaml`), con `migrations.enabled: true` (default `false`): un Job `<release>-migration` eseguito una volta per deploy come hook Helm, prima che il Deployment cambi. Sostituisce il `phinx migrate` lanciato da `start.sh` dell'immagine PHP su ogni replica, senza lock. Dettagli e limiti: README § Migrazioni DB.
+  - Values: `command` (default `vendor/bin/phinx migrate -e production`), `args`, `workingDir` (`/var/www/html`), `hooks` (`pre-upgrade,post-install`), `activeDeadlineSeconds` (900), `backoffLimit` (0), `resources` (come `cronjobDefaults.resources`), `env`, `volumes`, `skipOnePasswordSecrets`
+  - `helm.sh/hook-delete-policy: before-hook-creation`, `restartPolicy: Never`, nessun TTL: il Job fallito resta visibile con i suoi log fino al deploy successivo
+  - Env, envFrom, secret 1Password, securityContext, serviceAccount, imagePullSecrets, tolerations e nodeSelector dagli stessi helper dei CronJob
+  - Label `app.kubernetes.io/name: <release>-migration`: non selezionato dal Service né dal Deployment web
+  - Se il Job fallisce, `helm upgrade` fallisce e il Deployment non viene toccato
+- Con `migrations.enabled: true` il chart imposta `PHINX_MIGRATE=false` sul container web e sullo scheduler; un `PHINX_MIGRATE` esplicito in `deployment.env` vince
+- Validazione di `migrations.hooks` (solo `pre-upgrade`, `post-install`, `pre-install`; `pre-install` non ammesso con `onePasswordSecrets`, né insieme a `post-install`) e di `skipOnePasswordSecrets`
+
+Nessun cambiamento con i values di default: `helm template` produce lo stesso output della 2.0.1.
+
 ## [2.0.1] - 2026-11-13
 
 ### Fixed

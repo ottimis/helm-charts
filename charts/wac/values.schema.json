@@ -256,6 +256,24 @@
         "additionalProperties": false
       }
     },
+    "migrations": {
+      "type": "object",
+      "description": "DB migration Job run once per deploy as a Helm hook (pre-upgrade / post-install)",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "command": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Container command (default: vendor/bin/phinx migrate -e production)" },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "workingDir": { "type": "string" },
+        "hooks": { "type": "string", "pattern": "^\\s*(pre-upgrade|post-install|pre-install)(\\s*,\\s*(pre-upgrade|post-install|pre-install))*\\s*$", "description": "Comma-separated Helm hooks: pre-upgrade, post-install, pre-install" },
+        "activeDeadlineSeconds": { "type": ["integer", "null"], "minimum": 1, "description": "Max duration of the Job (null = no limit)" },
+        "backoffLimit": { "type": ["integer", "null"], "minimum": 0, "description": "Retries before the Job fails (default 0: never retry a half-applied migration)" },
+        "resources": { "type": ["object", "null"] },
+        "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Additional env vars for the Job (win over deployment.env)" },
+        "volumes": { "type": "array", "items": { "type": "string" }, "description": "Volume names from main volumes to mount" },
+        "skipOnePasswordSecrets": { "type": "array", "items": { "type": "string" }, "description": "onePasswordSecrets names not mounted in the Job" }
+      },
+      "additionalProperties": false
+    },
     "volumes": {
       "type": "array",
       "items": {
